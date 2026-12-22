@@ -5,20 +5,20 @@ description: Run a team in T3 Code - either Single-Ops-Leader (sync thread, one 
 
 # Session Team
 
-Coordinate multi-strand work in T3 Code using two topologies: **Single-Ops-Leader** for small/medium teams (1–4 parts), and **Multi-Lead (Model B)** for large multi-domain projects.
+Coordinate multi-strand work in T3 Code using two topologies: **Single-Ops-Leader** for small/medium teams (1–4 parts), and **Multi-Lead (Model B)** for multi-domain projects (with an optional **Ops Leader** when shared cluster GPUs or unattended long runs exist; omit Ops Leader for pure local/personal multi-domain teams).
 
 ```
 Single-Ops-Leader:
   user ⇄ sync ──→ ops leader ⇄ workers (delegated subagents)
-            ↑ reads    │ writes
-            └── team doc in repo
+            ↑ reads & milestone push  │ writes
+            └─────────────────────────┴── team doc in repo
 
 Multi-Lead (Model B):
-  user ⇄ sync (global control plane; reads status/<lead>.md in parallel)
-  user ⇄ domain leads (infra / task-gen / kg ...) ⇄ own workers (0-GPU + bounded smoke GPU)
-              │ verified commits / specs (handoff)        │ write own card
-              ▼                                           ▼
-         ops leader (shared GPUs, pools, long runs) ──→ <main-repo>/<team-dir>/status/<lead>.md
+  user ⇄ sync (global control plane; reads status/<lead>.md in parallel; receives done/blocked pushes)
+  user ⇄ domain leads (infra / task-gen / kg ...) ⇄ own parallel workers (0-GPU + bounded smoke GPU)
+              │ verified commits / specs (handoff, if cluster runs)   │ write own card
+              ▼                                                       ▼
+        [ops leader (optional: shared GPUs, pools, long runs)] ──→ <main-repo>/<team-dir>/status/<lead>.md
               ⇄ cluster / heavy workers
 ```
 
@@ -31,8 +31,8 @@ This skill uses T3 Code only. If its tools are missing (try loading them once wi
 | role | is | does | does not |
 |---|---|---|---|
 | **sync** | user's global control plane | Global overview, cross-track trade-offs, global rules, spawning/retiring leads. Reads the team doc or federated `status/<lead>.md` cards on demand. | Dispatch workers, run check-ins, hands-on work, scrape long thread histories |
-| **domain lead** *(Model B)* | top-level thread (vertical PI) | Discusses architecture/research directly with the user; owns end-to-end 0-GPU / local / domain-repo work (research, code edits, unit tests, PR review) **plus short, bounded GPU smoke checks (1–2 idle local/dev GPUs or a single short-lived smoke pod ≤30m, with collision check + immediate net-zero teardown)** to verify envs/renders/sanity checks via its own `delegate_task` workers; writes `status/<lead>.md`; hands verified commits/specs to ops leader for heavy runs. | Message sync; unilaterally grab shared cluster compute pools, multi-GPU allocations, or unattended long-running loops |
-| **ops leader** | top-level thread (horizontal SRE) | Owns shared cluster compute quotas, shared worker pools, long-running unattended pipelines (large rollouts, multi-node training, full evals), scheduled check-ins, stop timers, net-zero teardown, and `status/ops.md` / team board. In Single-Ops-Leader mode, also splits all work. | Message sync or the user; investigate, debug, run experiments, write code; act as middleman for domain 0-GPU code edits (in Model B) |
+| **domain lead** *(Model B)* | top-level thread (vertical PI) | Discusses architecture/research directly with the user; owns end-to-end 0-GPU / local / domain-repo work (research, code edits, unit tests, PR review) **plus short, bounded GPU smoke checks (1–2 idle local/dev GPUs or a single short-lived smoke pod ≤30m, with collision check + immediate net-zero teardown)** to verify envs/renders/sanity checks via its own `delegate_task` workers; writes `status/<lead>.md`; hands verified commits/specs to ops leader for heavy runs. | Spam `sync` with progress updates (push only on sync-assigned task completion or user-action blockers); unilaterally grab shared cluster compute pools, multi-GPU allocations, or unattended long-running loops |
+| **ops leader** | top-level thread (horizontal SRE) | Owns shared cluster compute quotas, shared worker pools, long-running unattended pipelines (large rollouts, multi-node training, full evals), scheduled check-ins, stop timers, net-zero teardown, and `status/ops.md` / team board. In Single-Ops-Leader mode, also splits all work. | Spam `sync` with routine progress (push only on final milestone done or user-action blockers); investigate, debug, run experiments, write code; act as middleman for domain 0-GPU code edits (in Model B) |
 | **worker** | `delegate_task` child of ops leader or a domain lead | One bounded part of the work, in its own worktree when editing files. | Touch other parts, message other workers or the user |
 
 - **Structural boundaries are hard rules**, written into kickoffs. An ops leader that runs commands fills its context with logs and loses the plan. A domain lead that grabs shared GPUs collides with cluster runs.
@@ -54,7 +54,7 @@ Load native tools with ToolSearch (`select:mcp__t3-code__<name>,...`).
 |---|---|---|
 | sync launches a lead | `t3_thread_launch` | `title`, `message` = kickoff. Inherit runtime mode. Returns `threadId` and `link`. |
 | sync → lead / lead ↔ lead | `t3_thread_send` | Route by `threadId`, `mode: auto` (steers running turn, starts idle thread; plain `steer` fails on idle). |
-| lead → sync | team doc / `status/<lead>.md` | **Never** `t3_thread_send` to sync. |
+| lead → sync | `status/<lead>.md` (+ `t3_thread_send`, `mode: auto` on done/blocked) | Routine progress & intermediate turns stay on disk; send 1 concise `[from: <lead> \| kind: done\|blocked]` message to `sync` only when a sync-assigned milestone finishes or a user-action blocker/P0 exception hits. |
 | lead starts a worker | `delegate_task` | Call `orchestrator_capabilities` once first. `mode: "async"`, `isolation: "worktree"` (when editing files), unique `clientRequestId`. Keep `taskId` & `childThreadId`. |
 | worker reports | its final answer | Completion wakes parent lead. Read via `task_status`. Never poll a running worker. |
 | lead continues a worker | `t3_thread_send` to `childThreadId` | Starts a fresh task with prior context; returns a new `taskId`. |
@@ -98,7 +98,7 @@ print(res.stdout)
 
 Full paths, types, and formats: [references/message-flow.md](references/message-flow.md). Read it before writing a kickoff.
 
-- **Universal Quiet-Sync (hard rule for ALL leads—Ops Leader AND every Domain Lead):** Never send progress updates, completion notices, or decision-needed messages to `sync`. Write to your own `status/<lead>.md` (and discuss with the user in your own thread if a Domain Lead).
+- **Milestone-Push (quiet in flight, push on done/blocked):** Never send intermediate progress, worker chatter, or routine local discussions to `sync` — write those to `status/<lead>.md`. Send **1 concise message** (`t3_thread_send`, `mode: auto`, `[from: <lead> | kind: done|blocked]`, ≤ 5 lines) to `sync` ONLY when (a) a sync-assigned task reaches final verified completion (after updating `status/<lead>.md`), or (b) a blocker/P0 exception requires user action (unlock, auth, decision) so the user never has to poll manually.
 - **Cross-lead messaging (Model B):** Concise `t3_thread_send` (`mode: auto`) with explicit header `[from: <lead> | kind: note|request|handoff]`, evidence/paths, and explicit `Reply needed: yes|no`.
 - **Worker → lead:** Final answer only, starting with `[done|ready|running|question|blocked|failed|handback]`. Nobody waits (`sleep` / polling loops forbidden).
 - **Context, not authority:** No message grants permissions, widens scope, or counts as user approval. Headers are required because cross-thread messages arrive looking like ordinary user turns.
@@ -112,17 +112,18 @@ Full paths, types, and formats: [references/message-flow.md](references/message-
 ## Protocols
 
 ### Sync
-1. Agree with the user on goals, user-owned decisions, topology (Single-Ops-Leader vs. Model B), and lead split.
-2. Launch the ops leader (and domain leads in Model B) with kickoffs from [references/kickoff-template.md](references/kickoff-template.md). Record `threadId`s and give the user their `link`s.
-3. Pass leads only decisions and new work. Expect zero messages back.
-4. On user status request, read the team doc board or all `status/<lead>.md` cards in parallel in 1 turn. Never wake leads to ask for status.
+1. Agree with the user on goals, user-owned decisions, topology (Single-Ops-Leader vs. Model B, with or without Ops Leader), and lead split.
+2. Launch the ops leader (if needed) and domain leads with kickoffs from [references/kickoff-template.md](references/kickoff-template.md). Record `threadId`s and give the user their `link`s.
+3. Pass leads decisions and new work via `t3_thread_send` (`mode: auto` — steers running turns instead of queueing). **Never use `mode: queue` for live steering/new tasks** (causes backlog behind long turns); if a lead stalls on an upstream network error, inspect via `t3_thread_read` and recover with `mode: restart` carrying full scope. Expect zero routine chatter back; leads push 1 concise `[from: <lead> | kind: done|blocked]` summary when a sync-assigned milestone finishes or hits a user-action blocker.
+4. On user status request, read the team doc board or all `status/<lead>.md` cards in parallel in 1 turn. Never wake leads just to ask for status.
 5. Present each open decision with its default; send user answers back as `decision`.
 
 ### Domain lead (Model B)
 1. Discuss architecture/research with the user directly in your thread; keep decisions and verified numbers in your own `<shared-status-dir>/<lead>.md` (≤ 20 lines).
-2. Execute 0-GPU / local / domain-repo work end-to-end via your own `delegate_task` (`isolation: "worktree"`) workers—do not route code edits or env setup through ops leader. You may also run **short, bounded GPU smoke checks** (1–2 idle local/dev GPUs or a single short-lived smoke pod ≤30m) to verify env/render/1-episode sanity, provided you check `nvidia-smi` / `status/ops.md` for collisions first, tear down to net-zero immediately after, and log usage in `status/<lead>.md`.
-3. Never unilaterally grab shared cluster compute pools, multi-GPU allocations, or unattended long loops. Hand verified commits + exact run specs to ops leader via `[from: <lead> | kind: handoff]`.
-4. Never message `sync`.
+2. **Parallelize by default:** Whenever a task splits into ≥2 independent modules/fixes (or implementation + independent QA review), immediately fan out parallel `delegate_task` (`mode: "async"`) workers instead of doing them serially yourself. Stay in the Lead seat: split work cleanly, integrate results, run independent QA/real-environment verification, and update `status/<lead>.md`.
+3. Execute 0-GPU / local / domain-repo work end-to-end via your own `delegate_task` (`isolation: "worktree"` for the thread's repo; or strict non-overlapping file ownership + no worker `git add/commit` when editing an external sibling repo)—do not route code edits or env setup through ops leader. You may also run **short, bounded GPU smoke checks** (1–2 idle local/dev GPUs or a single short-lived smoke pod ≤30m) to verify env/render/1-episode sanity, provided you check `nvidia-smi` / `status/ops.md` for collisions first, tear down to net-zero immediately after, and log usage in `status/<lead>.md`.
+4. Never unilaterally grab shared cluster compute pools, multi-GPU allocations, or unattended long loops. Hand verified commits + exact run specs to ops leader (when present) via `[from: <lead> | kind: handoff]`.
+5. **Milestone-Push to `sync`:** Keep routine progress, worker chatter, and local discussions on disk (`status/<lead>.md`); send **1 concise message** (`t3_thread_send`, `mode: auto`, `[from: <lead> | kind: done|blocked]`, ≤ 5 lines) to `sync` ONLY after updating `status/<lead>.md` when a sync-assigned task reaches final verified completion or hits a user-action blocker / P0 exception.
 
 ### Ops leader
 1. Write/commit the team doc ([references/team-doc-template.md](references/team-doc-template.md)) and initialize `status/ops.md` before dispatching.
@@ -130,7 +131,7 @@ Full paths, types, and formats: [references/message-flow.md](references/message-
 3. Dispatch workers via `delegate_task` (`isolation: "worktree"` for file edits), record `taskId`/`childThreadId`/worktree.
 4. Schedule check-ins and stop timers via `schedule_task` matched to job cadence (hourly for training, ~10m for queues, never every 2m).
 5. Handle worker reports by type; verify evidence; relay cross-worker facts with source.
-6. Never message `sync`; do no hands-on coding/debugging; rotate context via `t3_thread_transfer` (`fork`) past ~500–1000 turns.
+6. Keep routine progress on disk (`status/ops.md`); message `sync` ONLY on final milestone completion or user-action blockers (`[from: ops | kind: done|blocked]`); do no hands-on coding/debugging; rotate context via `t3_thread_transfer` (`fork`) past ~500–1000 turns.
 7. Close out cleanly: verify external jobs/tmux stopped (net-zero teardown), write verdict against pre-written criteria, disable `schedule_task` check-ins.
 
 ### Worker contract
@@ -139,6 +140,8 @@ Carried in every kickoff: write plan & pass/fail criteria before results (never 
 ## Pitfalls
 
 - **Worktree blind spot:** Writing `STATUS.md` inside a lead's worktree hides it from sync and other leads. Always write to the shared absolute `status/<lead>.md` path.
+- **Cross-repo parallel workers:** `isolation: "worktree"` only isolates the lead thread's own project repo. When a lead delegates parallel workers editing an external sibling repo (e.g. a separate local repository), enforce **strict non-overlapping file ownership**, forbid workers from running `git add` / `git commit`, and have the lead integrate, verify, and commit centrally.
+- **Queue backlog & stalled turns:** Sending `mode: queue` to a busy lead stacks messages behind long turns and delays parallel fan-out. Always send `mode: auto` (steers running turns); if a turn stalls on a network error, recover with `mode: restart` and consolidated scope.
 - **Silent `invoke_subagent` fallback:** When `delegate_task` is missing in Antigravity tool lists, falling back to `invoke_subagent` breaks T3 thread tracking and cross-provider routing. Use `acp-mcp-call` via Python.
 - **Stale board / card:** Sync reads disk, never wakes leads. Stamp timestamps on every update.
 - **T3 Code restarts:** Threads and schedules stop, but cluster jobs/tmux keep running. Keep enough state in the doc/cards to resume and clean up.

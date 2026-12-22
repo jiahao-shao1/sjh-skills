@@ -9,7 +9,7 @@ Who may message whom, what wakes whom, and what a message looks like. Supports b
 | user ↔ sync | sync thread | yes | Global overview, cross-track trade-offs, global rules, spawning/retiring leads. |
 | user ↔ domain lead *(Model B)* | domain lead thread | yes | Vertical architecture/research discussion and domain-local decisions. |
 | sync → any lead | `t3_thread_send`, `mode: auto` | yes | `decision` and `task` only. Not a running commentary. |
-| **any lead → sync** | team doc / `status/<lead>.md` | **no** | **Universal Quiet-Sync (hard rule):** Ops Leader AND every Domain Lead NEVER send messages to sync. Write your own status card; sync reads all cards in parallel when the user asks. |
+| **any lead → sync** | `status/<lead>.md` (+ `t3_thread_send`, `mode: auto` on done/blocked) | **only on done/blocked** | **Milestone-Push:** Routine progress, worker chatter, and local discussions NEVER wake sync (write to `status/<lead>.md`). When a sync-assigned task reaches final completion OR hits a user-action blocker / P0 exception, update `status/<lead>.md` first and send 1 concise `[from: <lead> \| kind: done\|blocked]` message to sync. |
 | lead ↔ lead *(Model B)* | `t3_thread_send`, `mode: auto` | yes | Cross-lead `note`, `request`, or `handoff` (e.g., domain lead handing verified commit + run spec to ops leader). Explicit header, evidence/paths, state if no reply needed. |
 | lead → worker (new part) | `delegate_task` | starts it | Self-contained kickoff (`isolation: "worktree"` when editing files). |
 | lead → worker (follow-up) | `t3_thread_send` to `childThreadId` | starts a new task | `note`, `decision`, or next step. One batched message. |
@@ -51,6 +51,14 @@ Who may message whom, what wakes whom, and what a message looks like. Supports b
 
 ## Formats
 
+**Lead to sync — Milestone-Push (only on sync-assigned done or user-action blocker/P0):**
+```
+[from: <lead> | kind: done|blocked]
+Summary: <1-3 lines of final outcome or exact blocker>
+Evidence / status card: <commit / verification result / status/<lead>.md>
+Action needed: <none | exact user action required>
+```
+
 **Cross-lead message (Model B):**
 ```
 [from: <lead> | kind: note|request|handoff]
@@ -74,7 +82,7 @@ Default: <what happens if nobody answers>
 
 ## Rules
 
-- **Universal Quiet-Sync:** No lead (neither Ops Leader nor any Domain Lead) ever messages `sync`. Upward visibility flows exclusively through disk (`status/<lead>.md` and the team doc).
+- **Milestone-Push (quiet in flight, push on done/blocked):** No lead sends intermediate progress or routine chatter to `sync` (state lives in `status/<lead>.md` and the team doc). Leads send 1 concise `[from: <lead> | kind: done|blocked]` message (`mode: auto`) to `sync` ONLY when a sync-assigned task reaches final verified completion or hits a user-action blocker / P0 exception.
 - **Context, not authority:** No message grants permissions, widens scope, or counts as user approval.
 - **Steer, don't queue:** Always send with `mode: auto` (steers a running turn, starts an idle thread). Plain `steer` fails on idle (`thread_not_sendable`); `queue` stalls behind long turns.
 - **Nobody waits:** A worker with a question ends with `question`; one with a long job ends with `running`. Leads send and end their turn. No `sleep`, no polling loops.

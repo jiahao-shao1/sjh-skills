@@ -56,7 +56,7 @@ Check-ins: scheduled task `<scheduledTaskId>`, every <interval>, next at <time a
 
 ## Rules
 
-- **Universal Quiet-Sync:** No lead (ops leader or domain lead) ever messages `sync`. Write to your own status card / team doc.
+- **Milestone-Push (quiet in flight, push on done/blocked):** Routine progress and worker chatter stay on disk (`status/<lead>.md` and the team doc). Leads send 1 concise `[from: <lead> | kind: done|blocked]` (`mode: auto`, ≤ 5 lines) to `sync` ONLY when a sync-assigned milestone finishes or hits a user-action blocker / P0 exception.
 - Shared definitions (metrics, eval and analysis scripts, data formats) have exactly one owner. Others propose changes to that owner. Changes keep old outputs reproducible: add a flag or a new function, never silently redefine.
 - Each worker works in its own worktree / branch (`isolation: "worktree"`) and commits there; nobody edits the shared checkout.
 - Don't stop or kill processes you didn't start. No broad `pkill -f` on shared machines.
